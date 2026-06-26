@@ -1,0 +1,129 @@
+@startuml 02_classes_referentiel_comptes
+title Diagramme de classes — Référentiels & Comptes (apps accounts, references)
+hide circle
+skinparam classAttributeIconSize 0
+skinparam classFontSize 12
+
+abstract class TimeStampedModel <<Django, abstract>> {
+  + cree_le : DateTime {readOnly}
+  + modifie_le : DateTime {readOnly}
+}
+note right of TimeStampedModel
+  Modèle abstrait (apps.core.models) :
+  ajoute la traçabilité temporelle à la
+  majorité des classes métier du système.
+end note
+
+class AbstractUser <<Django>> {
+  + username : str {unique}
+  + email : str
+  + password : str (haché)
+  + is_active : bool
+  + is_staff : bool
+  + is_superuser : bool
+  + last_login : DateTime
+}
+
+enum Role <<enumeration>> {
+  MAGASINIER
+  RESPONSABLE
+  DIRECTION
+}
+
+class Utilisateur {
+  + role : Role = MAGASINIER
+  + matricule : str {unique, nullable}
+  + telephone : str
+  + fonction : str
+  --
+  / est_magasinier : bool
+  / est_responsable : bool
+  / est_direction : bool
+  --
+  + save()
+}
+note right of Utilisateur::save
+  Auto-élévation : role == DIRECTION force
+  is_staff = True. Comportement irréversible
+  (aucune branche else) — documenté et testé
+  tel quel (TestAutoElevationIsStaff).
+end note
+
+enum TypeMagasin <<enumeration>> {
+  PRINCIPAL
+  REGIONAL
+  LOCAL
+}
+
+class Magasin {
+  + code : str {unique}
+  + nom : str
+  + region : str
+  + type_magasin : TypeMagasin = LOCAL
+  + adresse : str
+  + actif : bool = true
+}
+
+class CategorieArticle {
+  + code : str {unique}
+  + libelle : str
+  + description : str
+}
+
+class Fournisseur {
+  + code : str {unique}
+  + raison_sociale : str
+  + contact_nom : str
+  + telephone : str
+  + email : str
+  + actif : bool = true
+}
+
+class Article {
+  + code_article : str {unique}
+  + designation : str
+  + unite_mesure : str = "U"
+  + prix_unitaire_moyen : Decimal
+  + actif : bool = true
+}
+
+class ParametreStock {
+  + seuil_min : Decimal = 0
+  + seuil_max : Decimal {nullable}
+  + delai_approvisionnement_jours : int = 15
+  + actif : bool = true
+}
+note right of ParametreStock
+  Seule donnée "métier" éditable hors pur
+  référentiel : alimente directement le
+  scoring (délai d'appro. personnalisé) et
+  les alertes. Contrainte unique_together
+  (article, magasin) ; seuls les paramètres
+  actif=true sont pris en compte (cf. tests
+  TestCalculerScores.test_ignore_le_parametre
+  _stock_inactif).
+end note
+
+TimeStampedModel <|-- Magasin
+TimeStampedModel <|-- CategorieArticle
+TimeStampedModel <|-- Fournisseur
+TimeStampedModel <|-- Article
+TimeStampedModel <|-- ParametreStock
+AbstractUser <|-- Utilisateur
+
+Utilisateur ..> Role : «use»
+Magasin ..> TypeMagasin : «use»
+
+Utilisateur "0..*" -- "0..*" Magasin : périmètre >
+Magasin "0..*" --> "0..1" Utilisateur : responsable
+Article "0..*" --> "0..1" CategorieArticle : catégorie
+ParametreStock "0..*" --> "1" Article
+ParametreStock "0..*" --> "1" Magasin
+
+note as N2
+  Le périmètre M2M Utilisateur↔Magasin est ignoré
+  pour le profil Direction (accès national, cf.
+  apps.core.permissions.obtenir_magasin_ids_perimetre)
+  même si des magasins y sont renseignés.
+end note
+@enduml

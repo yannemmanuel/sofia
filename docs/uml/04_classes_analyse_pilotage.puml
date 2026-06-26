@@ -1,0 +1,184 @@
+@startuml 04_classes_analyse_pilotage
+title Diagramme de classes — Analyse & Pilotage (apps stock, scoring, forecasting, alerts, kpis)
+hide circle
+skinparam classAttributeIconSize 0
+skinparam classFontSize 12
+
+abstract class TimeStampedModel <<Django, abstract>> {
+  + cree_le : DateTime {readOnly}
+  + modifie_le : DateTime {readOnly}
+}
+
+enum NiveauRisque <<enumeration>> {
+  FAIBLE
+  MOYEN
+  ELEVE
+  CRITIQUE
+}
+note right of NiveauRisque
+  Échelle commune de criticité (apps.core),
+  partagée par le scoring et les alertes.
+  classifier_niveau_risque(score, seuils=
+  (25,50,75)) : >=75 CRITIQUE, >=50 ELEVE,
+  >=25 MOYEN, sinon FAIBLE.
+end note
+
+class StockTheorique {
+  + quantite_theorique : Decimal = 0
+  + valeur_theorique : Decimal = 0
+  + derniere_entree_le : Date {nullable}
+  + derniere_sortie_le : Date {nullable}
+  + consommation_moyenne_journaliere : Decimal = 0
+  + couverture_jours : Decimal {nullable}
+  --
+  / jours_depuis_derniere_sortie : int
+  / est_stock_negatif : bool
+}
+note right of StockTheorique
+  Reconstitué depuis les MouvementStock importés
+  (l'application ne gère pas le stock, elle le
+  déduit). unique_together(article, magasin) :
+  une seule ligne "courante" par couple, recalculée
+  par recalculer_stock_theorique() — jamais éditée
+  manuellement.
+end note
+
+class ScoreApprovisionnement {
+  + score_rupture : Decimal = 0
+  + niveau_rupture : NiveauRisque = FAIBLE
+  + score_dormance : Decimal = 0
+  + niveau_dormance : NiveauRisque = FAIBLE
+  + score_priorite : Decimal = 0
+  + niveau_priorite : NiveauRisque = FAIBLE
+}
+note right of ScoreApprovisionnement
+  Recalculé par calculer_scores() : périmètre
+  impacté après import + tâche planifiée
+  quotidienne (la dormance progresse avec le
+  temps, même sans nouvel import).
+end note
+
+enum MethodePrevision <<enumeration>> {
+  MOYENNE_MOBILE
+  HOLT
+}
+
+class PrevisionConsommation {
+  + methode : MethodePrevision
+  + horizon_jours : int = 30
+  + nb_semaines_historique : int = 0
+  + consommation_prevue_totale : Decimal = 0
+  + consommation_prevue_journaliere : Decimal = 0
+  + stock_projete_fin_horizon : Decimal {nullable}
+  + besoin_complementaire : Decimal = 0
+}
+note right of PrevisionConsommation
+  Holt (lissage exponentiel) si historique
+  hebdomadaire suffisant et non nul, sinon
+  repli sur moyenne mobile. Recalculée par
+  une tâche planifiée uniquement (sa valeur
+  est dans la tendance, pas l'instantané).
+end note
+
+enum TypeAlerte <<enumeration>> {
+  RUPTURE
+  STOCK_NEGATIF
+  DORMANCE
+  BESOIN_PREVISIONNEL
+  QUALITE_IMPORT
+}
+
+enum StatutAlerte <<enumeration>> {
+  NOUVELLE
+  EN_COURS
+  RESOLUE
+  IGNOREE
+}
+note bottom of StatutAlerte
+  OUVERTS = [NOUVELLE, EN_COURS] (constante
+  apps.alerts.models, pas un état du cycle de
+  vie). Cf. 09_etats_alerte.puml.
+end note
+
+class Alerte {
+  + type_alerte : TypeAlerte
+  + niveau : NiveauRisque
+  + statut : StatutAlerte = NOUVELLE
+  + titre : str
+  + message : str
+  + valeur_declenchante : Decimal {nullable}
+  + resolue_le : DateTime {nullable}
+  + commentaire_traitement : str
+  --
+  / est_ouverte : bool
+}
+note right of Alerte
+  magasin/article/import_batch nullables :
+  une alerte QUALITE_IMPORT porte sur un lot
+  pouvant couvrir plusieurs magasins. Upsert
+  idempotent sur l'identité (type, magasin,
+  article) tant que l'alerte reste ouverte ;
+  résolution automatique si la condition
+  disparaît (cf. apps.alerts.services).
+end note
+
+class KPISnapshot {
+  + date_snapshot : Date = aujourd'hui
+  + nb_couples_suivis : int = 0
+  + valeur_totale_stock : Decimal = 0
+  + couverture_moyenne_jours : Decimal {nullable}
+  + nb_ruptures : int = 0
+  + nb_alertes_couverture : int = 0
+  + nb_dormants : int = 0
+  + nb_stocks_negatifs : int = 0
+  + taux_rupture : Decimal = 0
+  + taux_dormance : Decimal = 0
+  + taux_stock_negatif : Decimal = 0
+}
+note right of KPISnapshot
+  Photographie quotidienne par magasin
+  (unique_together magasin+date_snapshot).
+  La vision nationale s'obtient par agrégation
+  à la volée des snapshots du jour (pas de
+  double comptabilité) — cf. action `synthese`.
+end note
+
+class "Article" as ArticleRef <<ref>>
+class "Magasin" as MagasinRef <<ref>>
+class "ImportBatch" as ImportBatchRef <<ref>>
+class "Utilisateur" as UtilisateurRef <<ref>>
+
+TimeStampedModel <|-- StockTheorique
+TimeStampedModel <|-- ScoreApprovisionnement
+TimeStampedModel <|-- PrevisionConsommation
+TimeStampedModel <|-- Alerte
+TimeStampedModel <|-- KPISnapshot
+
+ScoreApprovisionnement ..> NiveauRisque : «use»\n(x3 : rupture/dormance/priorité)
+Alerte ..> NiveauRisque : «use»
+Alerte ..> TypeAlerte : «use»
+Alerte ..> StatutAlerte : «use»
+PrevisionConsommation ..> MethodePrevision : «use»
+
+StockTheorique "0..*" --> "1" ArticleRef : article
+StockTheorique "0..*" --> "1" MagasinRef : magasin
+ScoreApprovisionnement "0..*" --> "1" ArticleRef : article
+ScoreApprovisionnement "0..*" --> "1" MagasinRef : magasin
+PrevisionConsommation "0..*" --> "1" ArticleRef : article
+PrevisionConsommation "0..*" --> "1" MagasinRef : magasin
+KPISnapshot "0..*" --> "1" MagasinRef : magasin
+
+Alerte "0..*" --> "0..1" MagasinRef : magasin
+Alerte "0..*" --> "0..1" ArticleRef : article
+Alerte "0..*" --> "0..1" ImportBatchRef : import_batch
+Alerte "0..*" --> "0..1" UtilisateurRef : traitee_par
+
+note as N4
+  StockTheorique, ScoreApprovisionnement et
+  PrevisionConsommation partagent le même motif :
+  unique_together(article, magasin) + upsert
+  (update_or_create) exclusivement via leur
+  service de calcul respectif. Aucun de ces
+  modèles n'est exposé en écriture par l'API.
+end note
+@enduml

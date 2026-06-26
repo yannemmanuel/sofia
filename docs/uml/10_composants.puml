@@ -1,0 +1,121 @@
+@startuml 10_composants
+title Diagramme de composants — Architecture logicielle (apps Django, tâches asynchrones, infrastructure)
+skinparam componentFontSize 12
+skinparam packageFontSize 13
+
+component "Frontend Web\n(HTML/CSS/JS statique)" as FE
+
+package "API Django (REST Framework)" as API {
+  component "core\n(TimeStampedModel, NiveauRisque,\npermissions, middleware exceptions)" as core
+  component "accounts\n(Utilisateur, rôles, JWT)" as accounts
+  component "references\n(Magasin, Article,\nCategorieArticle, Fournisseur,\nParametreStock)" as references
+  component "data_imports\n(ImportBatch, MouvementStock,\nLigneRejetee, parsers)" as data_imports
+  component "stock\n(StockTheorique)" as stock
+  component "kpis\n(KPISnapshot)" as kpis
+  component "scoring\n(ScoreApprovisionnement)" as scoring
+  component "forecasting\n(PrevisionConsommation)" as forecasting
+  component "alerts\n(Alerte)" as alerts
+  component "dashboards\n(vues agrégées par rôle)" as dashboards
+  component "pipeline\n(orchestration des tâches\nCelery post-import et quotidienne)" as pipeline
+}
+
+component "Celery Worker" as Worker
+component "Celery Beat\n(scheduler)" as Beat
+
+database "Base de données\n(PostgreSQL en prod /\nSQLite en dev)" as DB
+queue "Redis\n(broker + result backend)" as Redis
+folder "Stockage fichiers\nimportés\n(MEDIA_ROOT/imports_bruts)" as Storage
+
+' --- Dépendances entre apps (vérifiées par grep des imports services.py/views.py) ---
+' Par lisibilité, seules accounts et references (apps "feuilles") affichent
+' explicitement leur flèche vers core : cf. note sous core pour la liste complète.
+accounts ..> core : utilise
+references ..> core : utilise
+data_imports ..> references : utilise
+stock ..> data_imports : utilise
+stock ..> references : utilise
+scoring ..> references : utilise
+scoring ..> stock : utilise
+forecasting ..> data_imports : utilise
+forecasting ..> stock : utilise
+alerts ..> forecasting : utilise
+alerts ..> scoring : utilise
+alerts ..> stock : utilise
+kpis ..> stock : utilise
+dashboards ..> alerts : utilise
+dashboards ..> kpis : utilise
+dashboards ..> scoring : utilise
+dashboards ..> forecasting : utilise
+
+pipeline ..> data_imports : orchestre
+pipeline ..> stock : orchestre
+pipeline ..> kpis : orchestre
+pipeline ..> scoring : orchestre
+pipeline ..> forecasting : orchestre
+pipeline ..> alerts : orchestre
+
+' --- Flux client / API ---
+FE --> API : HTTPS/JSON (REST)\nAuthorization: Bearer <JWT>
+
+' --- Accès aux données ---
+accounts --> DB : ORM
+references --> DB : ORM
+data_imports --> DB : ORM
+stock --> DB : ORM
+kpis --> DB : ORM
+scoring --> DB : ORM
+forecasting --> DB : ORM
+alerts --> DB : ORM
+dashboards --> DB : ORM (lecture)
+
+' --- Fichiers importés : uniquement le processus web, lu et parsé en synchrone ---
+data_imports --> Storage : écrit puis lit le fichier\ndéposé (pandas), dans le\ncycle de la requête HTTP
+
+' --- Déclenchement asynchrone ---
+data_imports --> Redis : enqueue\nexecuter_pipeline_post_import_task\n.delay() [si PIPELINE_RUN_ASYNC=True]
+Beat --> Redis : publie la tâche planifiée\nexecuter_recalcul_quotidien_task\n(cron 02h00)
+
+Worker --> Redis : consomme les tâches
+Worker ..> pipeline : exécute
+pipeline --> DB : ORM (via les apps orchestrées)
+
+note bottom of Storage
+  Le Worker Celery n'accède jamais à ce stockage : le fichier
+  brut (Excel/CSV) est lu et parsé une seule fois, de façon
+  synchrone, par le processus web pendant la requête HTTP
+  (traiter_import_mouvements). Seuls les MouvementStock déjà
+  persistés en base sont transmis (par identifiants) à la
+  tâche Celery — jamais le fichier lui-même.
+end note
+
+note bottom of core
+  core ne dépend d'aucune autre app (fondation commune :
+  modèle abstrait TimeStampedModel, énumération NiveauRisque,
+  classes de permission/périmètre, middleware de
+  journalisation des exceptions). Vérifié par grep des
+  imports : core est utilisé directement par accounts et
+  references (flèches ci-contre) ainsi que par data_imports,
+  stock, scoring, forecasting, alerts, kpis et dashboards
+  (omis ici pour la lisibilité du diagramme — uniquement
+  pipeline n'en dépend pas directement, cf. diagramme 07
+  pour son rôle de pur orchestrateur).
+end note
+
+note bottom of pipeline
+  pipeline ne contient aucun modèle propre : il orchestre les
+  services des autres apps (executer_pipeline_post_import_task
+  et executer_recalcul_quotidien_task, cf. diagramme 07).
+  Seule la tâche quotidienne recalcule aussi les prévisions
+  (calculer_previsions), absentes du pipeline post-import pour
+  des raisons de coût/bénéfice (cf. note de code dans
+  apps/pipeline/tasks.py).
+end note
+
+note right of API
+  PIPELINE_RUN_ASYNC=False par défaut (tests, démonstration,
+  environnements sans Redis) : la tâche s'exécute alors en
+  appel direct dans le même processus web, sans passer par
+  Redis/Worker. L'architecture reste asynchrone-capable sans
+  jamais en dépendre.
+end note
+@enduml

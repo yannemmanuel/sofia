@@ -1,0 +1,126 @@
+@startuml 01_cas_utilisation
+title Diagramme de cas d'utilisation — Système de pilotage et d'optimisation des stocks SODECI
+left to right direction
+skinparam packageStyle rectangle
+skinparam usecaseFontSize 12
+skinparam actorFontSize 12
+
+actor "Magasinier" as Magasinier
+actor "Responsable Gestion\nStocks" as Responsable
+actor "Direction Logistique\n/ DTD" as Direction
+actor "Ordonnanceur planifié\n(Celery Beat)" as Scheduler <<système>>
+
+' Généralisation des acteurs : chaque profil hérite des droits du profil moins
+' privilégié et y ajoute des capacités propres (cf. apps/core/permissions.py :
+' LectureSeuleOuResponsable, EstResponsableOuDirection, EstDirection,
+' PerimetreMagasinMixin pour le filtrage par périmètre de magasins).
+Magasinier <|-- Responsable
+Responsable <|-- Direction
+
+rectangle "Système de pilotage des stocks" {
+
+  package "Authentification & profil" {
+    usecase "Se connecter (JWT)" as UC_Login
+    usecase "Consulter mon profil (/me/)" as UC_Me
+    usecase "Rafraîchir / vérifier le jeton" as UC_Refresh
+  }
+
+  package "Référentiels" {
+    usecase "Consulter les référentiels\n(articles, magasins, fournisseurs, catégories)" as UC_ConsultRef
+    usecase "Gérer les articles" as UC_GererArticles
+    usecase "Gérer les magasins" as UC_GererMagasins
+    usecase "Gérer les catégories d'article" as UC_GererCategories
+    usecase "Gérer les fournisseurs" as UC_GererFournisseurs
+    usecase "Gérer les paramètres de stock\n(seuils, délai d'approvisionnement)" as UC_GererParametres
+  }
+
+  package "Import des mouvements" {
+    usecase "Importer un fichier de mouvements\n(Excel/CSV)" as UC_Importer
+    usecase "Consulter l'historique des imports" as UC_HistoImports
+    usecase "Consulter les lignes rejetées" as UC_LignesRejetees
+    usecase "Consulter les mouvements de stock" as UC_Mouvements
+  }
+
+  package "Analyse & pilotage" {
+    usecase "Consulter le stock théorique" as UC_Stock
+    usecase "Consulter le scoring\n(rupture, dormance, priorité)" as UC_Scoring
+    usecase "Consulter les prévisions de consommation" as UC_Previsions
+    usecase "Consulter les indicateurs (KPI)" as UC_KPI
+    usecase "Consulter le tableau de bord de synthèse" as UC_Dashboard
+    usecase "Consulter les tendances" as UC_Tendances
+    usecase "Consulter le classement des magasins" as UC_Classement
+  }
+
+  package "Alertes" {
+    usecase "Consulter les alertes" as UC_Alertes
+    usecase "Prendre en charge une alerte\n(résoudre / ignorer)" as UC_TraiterAlerte
+  }
+
+  package "Administration" {
+    usecase "Gérer les comptes utilisateurs" as UC_GererComptes
+  }
+
+  package "Traitement automatisé" {
+    usecase "Exécuter le pipeline d'analyse post-import\n(stock, KPI, scoring, alertes)" as UC_Pipeline
+    usecase "Exécuter le recalcul quotidien complet\n(+ prévisions)" as UC_RecalculQuotidien
+  }
+}
+
+Magasinier --> UC_Login
+Magasinier --> UC_Me
+Magasinier --> UC_Refresh
+Magasinier --> UC_ConsultRef
+Magasinier --> UC_Importer
+Magasinier --> UC_HistoImports
+Magasinier --> UC_LignesRejetees
+Magasinier --> UC_Mouvements
+Magasinier --> UC_Stock
+Magasinier --> UC_Scoring
+Magasinier --> UC_Previsions
+Magasinier --> UC_KPI
+Magasinier --> UC_Dashboard
+Magasinier --> UC_Tendances
+Magasinier --> UC_Alertes
+Magasinier --> UC_TraiterAlerte
+
+Responsable --> UC_GererArticles
+Responsable --> UC_GererMagasins
+Responsable --> UC_GererCategories
+Responsable --> UC_GererFournisseurs
+Responsable --> UC_GererParametres
+Responsable --> UC_Classement
+
+Direction --> UC_GererComptes
+
+Scheduler --> UC_RecalculQuotidien
+
+UC_Importer ..> UC_Pipeline : <<include>>\n(si ≥ 1 ligne importée)
+
+note right of UC_Pipeline
+  Déclenché automatiquement, jamais par un
+  acteur humain (apps/pipeline/tasks.py).
+  Synchrone ou asynchrone (Celery) selon
+  settings.PIPELINE_RUN_ASYNC.
+end note
+
+note bottom of UC_GererComptes
+  Réservé au profil Direction
+  (permission EstDirection).
+end note
+
+note bottom of UC_Classement
+  Réservé aux profils Responsable/Direction
+  (EstResponsableOuDirection) : peu pertinent
+  pour un Magasinier mono-magasin.
+end note
+
+note as N1
+  Aucun acteur ne crée/modifie manuellement un
+  mouvement de stock, un stock théorique, un score,
+  une prévision ou une alerte : ces données sont
+  exclusivement dérivées par les services métier.
+  Seuls les référentiels (articles, magasins,
+  catégories, fournisseurs, paramètres de stock)
+  et les comptes utilisateurs sont gérés en CRUD.
+end note
+@enduml

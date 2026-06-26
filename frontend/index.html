@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SODECI · Stock Optimizer</title>
+  <link rel="stylesheet" href="assets/css/style.css" />
+</head>
+<body>
+  <script>
+    // Surchargeable sans toucher au JS : pointer vers l'URL réelle de l'API si différente.
+    window.SODECI_API_BASE_URL = window.SODECI_API_BASE_URL || "http://127.0.0.1:8000/api/v1";
+  </script>
+
+  <header class="entete">
+    <div class="entete-marque">
+      <span class="entete-logo">SODECI</span>
+      <span class="entete-soustitre">Aide à la décision · Optimisation des stocks</span>
+    </div>
+    <nav id="navigation-principale" class="navigation"></nav>
+  </header>
+
+  <main id="contenu-principal" class="contenu-principal"></main>
+
+  <footer class="pied-de-page">
+    <p>DTD (MOE) · Direction Logistique (MOA) — Système d'aide à la décision pour l'optimisation prévisionnelle des stocks</p>
+  </footer>
+
+  <script type="module" src="assets/js/main.js"></script>
+</body>
+</html>

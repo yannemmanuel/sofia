@@ -1,0 +1,33 @@
+@startuml 08_etats_import_batch
+title Diagramme d'états-transitions — Cycle de vie d'un ImportBatch
+skinparam stateFontSize 12
+
+[*] --> EN_ATTENTE : création\n(dépôt du fichier)
+
+EN_ATTENTE --> EN_COURS : traiter_import_mouvements()\ndébute le traitement
+
+EN_COURS --> ECHEC : fichier illisible\n(FichierImportError)
+EN_COURS --> ECHEC : aucune ligne valide\n(0 mouvement créé)
+EN_COURS --> PARTIEL : ≥ 1 mouvement créé\net ≥ 1 ligne rejetée
+EN_COURS --> REUSSI : toutes les lignes\nimportées avec succès
+
+ECHEC --> [*]
+PARTIEL --> [*]
+REUSSI --> [*]
+
+note right of ECHEC
+  Statut terminal. Un ImportBatch n'est
+  jamais retraité ni modifié après coup :
+  il constitue une trace d'audit immuable.
+  Un nouveau dépôt de fichier crée un
+  nouveau lot.
+end note
+
+note right of PARTIEL
+  Déclenche quand même le pipeline d'analyse
+  sur les mouvements importés avec succès,
+  et potentiellement une alerte
+  QUALITE_IMPORT si le taux de rejet du lot
+  dépasse le seuil configuré (5 % par défaut).
+end note
+@enduml

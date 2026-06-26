@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.sqlite3
+venv/
+.venv/
+env/
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+media/*
+!media/.gitkeep
+staticfiles/
+.env
+node_modules/

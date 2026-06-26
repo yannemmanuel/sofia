@@ -1,0 +1,133 @@
+@startuml 03_classes_import_mouvements
+title Diagramme de classes — Import & Mouvements (app data_imports)
+hide circle
+skinparam classAttributeIconSize 0
+skinparam classFontSize 12
+
+abstract class TimeStampedModel <<Django, abstract>> {
+  + cree_le : DateTime {readOnly}
+  + modifie_le : DateTime {readOnly}
+}
+
+enum TypeImport <<enumeration>> {
+  MOUVEMENTS_STOCK
+  REFERENTIEL_ARTICLES
+  REFERENTIEL_MAGASINS
+}
+
+enum StatutImport <<enumeration>> {
+  EN_ATTENTE
+  EN_COURS
+  REUSSI
+  PARTIEL
+  ECHEC
+}
+
+class ConfigurationImport {
+  + type_import : TypeImport {unique}
+  + mapping_colonnes : JSON = {}
+  + separateur_csv : str = ";"
+  + encodage : str = "utf-8"
+}
+note right of ConfigurationImport
+  Mapping de colonnes paramétrable sans
+  déploiement. Si vide, le mapping par
+  défaut codé dans parsers.py est utilisé.
+end note
+
+class ImportBatch {
+  + type_import : TypeImport = MOUVEMENTS_STOCK
+  + fichier : File
+  + nom_fichier_original : str
+  + statut : StatutImport = EN_ATTENTE
+  + date_traitement : DateTime {nullable}
+  + nb_lignes_total : int = 0
+  + nb_lignes_importees : int = 0
+  + nb_lignes_rejetees : int = 0
+  + message_erreur : str
+  --
+  / taux_rejet : float
+}
+
+class LigneRejetee {
+  + numero_ligne : int
+  + donnees_brutes : JSON
+  + message_erreur : str
+}
+note right of LigneRejetee
+  Conservée pour diagnostic et amélioration
+  de la qualité des exports JADE en amont.
+end note
+
+enum TypeMouvement <<enumeration>> {
+  ENTREE
+  SORTIE
+  TRANSFERT_ENTRANT
+  TRANSFERT_SORTANT
+  AJUSTEMENT_POSITIF
+  AJUSTEMENT_NEGATIF
+  --
+  {static} mouvements_entrants()
+  {static} mouvements_sortants()
+}
+
+class MouvementStock {
+  + type_mouvement : TypeMouvement
+  + quantite : Decimal {> 0}
+  + valeur_unitaire : Decimal {nullable}
+  + date_mouvement : Date
+  + reference_piece : str
+  + donnees_brutes : JSON = {}
+  + cree_le : DateTime {readOnly}
+  --
+  / quantite_signee : Decimal
+  / valeur_mouvement : Decimal
+}
+note right of MouvementStock
+  Exclusivement issu d'un import : aucune
+  création manuelle. CheckConstraint
+  quantite > 0 (le sens entrée/sortie porte
+  le signe via quantite_signee, jamais une
+  quantité négative en base).
+end note
+
+note as N3
+  MouvementStock et LigneRejetee n'héritent pas
+  de TimeStampedModel : ce sont des faits
+  historiques immuables (pas de modifie_le).
+end note
+
+class "Article" as ArticleRef <<ref>>
+class "Magasin" as MagasinRef <<ref>>
+class "Fournisseur" as FournisseurRef <<ref>>
+class "Utilisateur" as UtilisateurRef <<ref>>
+note bottom of ArticleRef
+  Classes définies en détail dans
+  02_classes_referentiel_comptes.puml
+end note
+
+TimeStampedModel <|-- ConfigurationImport
+TimeStampedModel <|-- ImportBatch
+
+ConfigurationImport ..> TypeImport : «use»
+ImportBatch ..> TypeImport : «use»
+ImportBatch ..> StatutImport : «use»
+MouvementStock ..> TypeMouvement : «use»
+
+ImportBatch "1" *-- "0..*" MouvementStock : mouvements
+ImportBatch "1" *-- "0..*" LigneRejetee : lignes_rejetees
+ImportBatch "0..*" --> "0..1" UtilisateurRef : utilisateur
+ImportBatch "0..*" --> "0..1" MagasinRef : magasin_cible
+
+MouvementStock "0..*" --> "1" ArticleRef : article {PROTECT}
+MouvementStock "0..*" --> "1" MagasinRef : magasin {PROTECT}
+MouvementStock "0..*" --> "0..1" FournisseurRef : fournisseur
+
+note bottom of MouvementStock
+  on_delete=PROTECT sur article/magasin :
+  empêche la suppression d'un référentiel
+  ayant un historique de mouvements (intégrité
+  de l'analyse), contrairement aux FK SET_NULL
+  ailleurs dans le système.
+end note
+@enduml

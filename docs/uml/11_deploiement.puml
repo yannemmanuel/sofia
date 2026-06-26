@@ -1,0 +1,99 @@
+@startuml 11_deploiement
+title Diagramme de déploiement — Topologie cible de production
+skinparam nodeFontSize 12
+
+node "Poste client" as ClientNode {
+  artifact "Navigateur Web" as Browser
+}
+
+node "Serveur Web /\nReverse proxy\n(Nginx)" as WebNode {
+  artifact "Frontend\n(HTML/CSS/JS statique)" as FE
+  artifact "Configuration TLS\n(terminaison HTTPS)" as TLS
+}
+
+node "Serveur applicatif" as AppNode {
+  artifact "Gunicorn\n+ Django/DRF\n(API REST v1)" as Django
+  folder "MEDIA_ROOT/imports_bruts\n(fichiers importés, disque local)" as Storage
+}
+
+node "Nœud worker" as WorkerNode {
+  artifact "Celery Worker" as Worker
+}
+
+node "Nœud ordonnanceur" as BeatNode {
+  artifact "Celery Beat\n(cron 02h00 :\nrecalcul quotidien complet)" as Beat
+}
+
+node "Serveur de message" as BrokerNode {
+  queue "Redis\n(broker + result backend)" as Redis
+}
+
+node "Serveur de base de données" as DBNode {
+  database "PostgreSQL\n(prod, via psycopg2)" as DB
+}
+
+Browser --> TLS : HTTPS 443
+TLS --> FE : sert les fichiers\nstatiques directement
+Browser --> Django : HTTPS 443 → proxy_pass\nAPI REST (JSON, JWT Bearer)
+WebNode --> AppNode : proxy_pass\n(HTTP interne)
+
+Django --> Storage : écrit/lit le fichier\nimporté (cycle requête HTTP)
+Django --> DB : psycopg2 (TCP 5432)\nORM, lecture/écriture
+Django --> Redis : TCP 6379\nenqueue tâche (.delay())\n[si PIPELINE_RUN_ASYNC=True]
+
+Worker --> Redis : TCP 6379\nconsomme les tâches
+Worker --> DB : psycopg2 (TCP 5432)\nORM, lecture/écriture
+
+Beat --> Redis : TCP 6379\npublie la tâche planifiée
+
+note bottom of DBNode
+  En développement/CI, DATABASES bascule automatiquement
+  sur SQLite (fichier local) via DATABASE_URL non défini —
+  cf. config/settings/base.py. Aucun nœud serveur de base
+  de données séparé n'existe alors : le fichier .sqlite3
+  est colocalisé avec le code (cf. requirements/dev.txt,
+  sans psycopg2-binary).
+end note
+
+note bottom of Storage
+  Stockage sur disque local du serveur applicatif (pas de
+  bucket objet ni de volume partagé réseau dans la
+  configuration actuelle : MEDIA_ROOT = BASE_DIR / "media").
+  Limite connue : en cas de scaling horizontal du serveur
+  applicatif (plusieurs instances Gunicorn derrière le
+  reverse proxy), ce stockage devrait être déplacé vers un
+  volume partagé (NFS) ou un stockage objet (S3-compatible)
+  pour rester cohérent entre instances. Recommandation pour
+  une montée en charge future, sans impact sur le code actuel
+  (chemin d'accès abstrait par FileField/Storage Django).
+end note
+
+note right of WebNode
+  Topologie cible recommandée, justifiée par :
+  - requirements/prod.txt (gunicorn, psycopg2-binary,
+    whitenoise, sentry-sdk) qui anticipe ce déploiement ;
+  - config/settings/prod.py qui impose SECURE_SSL_REDIRECT,
+    SESSION_COOKIE_SECURE, CSRF_COOKIE_SECURE, HSTS et
+    X_FRAME_OPTIONS=DENY, ce qui suppose une terminaison TLS
+    (reverse proxy/load balancer) en amont du serveur
+    applicatif.
+  Le dépôt ne contient pas encore de configuration Nginx ni
+  d'orchestration (Dockerfile/IaC) : ce diagramme documente
+  la cible recommandée, pas un état déployé constaté.
+end note
+
+note left of BeatNode
+  Un seul nœud Beat doit être actif à la fois (scheduler
+  Celery non conçu pour la redondance active-active) : c'est
+  le seul composant du système pour lequel la haute
+  disponibilité par simple duplication d'instances ne
+  s'applique pas directement.
+end note
+
+note bottom of BrokerNode
+  Sert à la fois de broker de tâches (mise en file
+  d'attente Celery) et de result backend (CELERY_BROKER_URL
+  et CELERY_RESULT_BACKEND, tous deux configurables par
+  variable d'environnement — cf. config/settings/base.py).
+end note
+@enduml

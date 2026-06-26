@@ -1,0 +1,59 @@
+@startuml 07_activite_pipeline_post_import
+title Diagramme d'activités — Traitement d'un import et pipeline d'analyse post-import
+skinparam activityFontSize 12
+
+start
+:Déposer le fichier\n(Excel/CSV) via l'API;
+:Créer ImportBatch\n(statut = EN_ATTENTE → EN_COURS);
+:Lire le fichier\n(parsers.lire_fichier);
+
+if (fichier lisible ?\n(extension, encodage)) then (non)
+  :Marquer statut = ECHEC\n+ message_erreur;
+  stop
+else (oui)
+endif
+
+:Résoudre le mapping de colonnes\n(configuration ou mapping par défaut);
+
+repeat :Lire la ligne suivante;
+  if (ligne valide ?\n(article/magasin connus,\nquantité numérique > 0, ...)) then (oui)
+    :Accumuler un MouvementStock;
+  else (non)
+    :Accumuler une LigneRejetee;
+  endif
+repeat while (autres lignes ?) is (oui)
+->non;
+
+:Enregistrer en transaction atomique\n(bulk_create mouvements + lignes rejetées);
+:Mettre à jour les compteurs\n(nb_lignes_total/importees/rejetees);
+
+if (au moins une ligne importée ?) then (non)
+  :Statut = ECHEC;
+  stop
+else (oui)
+endif
+
+if (des lignes ont été rejetées ?) then (oui)
+  :Statut = PARTIEL;
+else (non)
+  :Statut = REUSSI;
+endif
+
+if (settings.PIPELINE_RUN_ASYNC ?) then (oui)
+  :Mettre la tâche en file\n(Celery .delay());
+else (non)
+  :Exécuter la tâche\nimmédiatement (synchrone);
+endif
+
+:Recalculer le stock théorique\n(périmètre des magasins/articles impactés);
+:Calculer les indicateurs KPI du jour;
+:Calculer les scores\n(rupture, dormance, priorité);
+:Générer/mettre à jour les alertes\n(rupture, stock négatif, dormance,\nbesoin prévisionnel);
+
+if (taux de rejet du lot > seuil ?) then (oui)
+  :Générer/mettre à jour\nl'alerte QUALITE_IMPORT;
+else (non)
+endif
+
+stop
+@enduml

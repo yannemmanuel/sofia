@@ -1,0 +1,62 @@
+@startuml 05_sequence_authentification
+title Diagramme de séquence — Authentification JWT et accès à une ressource protégée
+autonumber
+skinparam sequenceMessageAlign center
+
+actor "Utilisateur\n(Magasinier/Responsable/Direction)" as User
+participant "Frontend" as FE
+participant "TokenObtainPairView\n(SimpleJWT)" as TokenView
+participant "JWTAuthentication" as JWTAuth
+participant "MeView" as MeView
+database "Base de données" as DB
+
+User -> FE : saisit identifiant + mot de passe
+FE -> TokenView : POST /api/v1/auth/token/\n{username, password}
+activate TokenView
+
+TokenView -> DB : SELECT Utilisateur WHERE username = ?
+activate DB
+DB --> TokenView : Utilisateur (password haché, is_active)
+deactivate DB
+
+TokenView -> TokenView : check_password() + is_active ?
+
+alt identifiants valides et compte actif
+  TokenView -> TokenView : générer access (30 min) et\nrefresh (1 jour, rotation) JWT
+  TokenView --> FE : 200 OK {access, refresh}
+else mot de passe invalide / utilisateur inconnu / compte inactif
+  TokenView --> FE : 401 Unauthorized
+  FE --> User : message d'erreur
+end
+deactivate TokenView
+
+== Accès à une ressource protégée ==
+
+FE -> MeView : GET /api/v1/comptes/me/\nAuthorization: Bearer <access>
+activate MeView
+
+MeView -> JWTAuth : authenticate(request)
+activate JWTAuth
+JWTAuth -> JWTAuth : décoder + valider la signature\net l'expiration du jeton
+JWTAuth -> DB : SELECT Utilisateur WHERE id = USER_ID_CLAIM
+activate DB
+DB --> JWTAuth : Utilisateur
+deactivate DB
+
+alt jeton valide
+  JWTAuth --> MeView : request.user = Utilisateur
+else jeton expiré / invalide
+  JWTAuth --> MeView : AuthenticationFailed
+  MeView --> FE : 401 Unauthorized
+end
+deactivate JWTAuth
+
+MeView -> DB : charge magasins (périmètre M2M)
+activate DB
+DB --> MeView : QuerySet<Magasin>
+deactivate DB
+
+MeView --> FE : 200 OK\n{username, role, magasins, is_staff, ...}
+deactivate MeView
+FE --> User : affiche le tableau de bord adapté au rôle
+@enduml

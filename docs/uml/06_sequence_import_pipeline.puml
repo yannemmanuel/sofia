@@ -1,0 +1,102 @@
+@startuml 06_sequence_import_pipeline
+title Diagramme de séquence — Import d'un fichier de mouvements et déclenchement du pipeline d'analyse
+autonumber
+skinparam sequenceMessageAlign center
+
+actor "Magasinier" as User
+participant "ImportBatchViewSet" as API
+participant "parsers" as Parsers
+participant "services\n(traiter_import_mouvements)" as ImportSvc
+database "Base de données" as DB
+participant "Celery\n(executer_pipeline_post\n_import_task)" as Pipeline
+participant "stock.services" as Stock
+participant "kpis.services" as KPI
+participant "scoring.services" as Scoring
+participant "alerts.services" as Alerts
+
+User -> API : POST /api/v1/imports/lots/\n(fichier Excel/CSV, type_import)
+activate API
+
+API -> DB : create ImportBatch(statut=EN_ATTENTE)
+activate DB
+DB --> API : ImportBatch #id
+deactivate DB
+
+API -> ImportSvc : traiter_import_mouvements(import_batch)
+activate ImportSvc
+
+ImportSvc -> DB : statut = EN_COURS
+ImportSvc -> Parsers : lire_fichier(fichier, configuration)
+activate Parsers
+
+alt fichier illisible (extension/encodage invalide)
+  Parsers --> ImportSvc : FichierImportError
+  ImportSvc -> DB : statut = ECHEC, message_erreur
+  ImportSvc --> API : ImportBatch (ECHEC)
+else fichier lisible
+  Parsers --> ImportSvc : DataFrame
+  ImportSvc -> Parsers : construire_mapping_colonnes(colonnes, configuration)
+  Parsers --> ImportSvc : mapping résolu
+
+  loop pour chaque ligne du fichier
+    ImportSvc -> Parsers : valider_et_transformer_ligne(ligne, mapping, cache)
+    alt ligne valide
+      Parsers --> ImportSvc : données transformées
+      ImportSvc -> ImportSvc : accumuler MouvementStock
+    else ligne invalide (article/magasin inconnu, quantité non numérique, ...)
+      Parsers --> ImportSvc : LigneInvalideError
+      ImportSvc -> ImportSvc : accumuler LigneRejetee
+    end
+  end
+  deactivate Parsers
+
+  ImportSvc -> DB : transaction atomique :\nbulk_create(MouvementStock)\nbulk_create(LigneRejetee)\nmise à jour des compteurs
+  activate DB
+  DB --> ImportSvc : ok
+  deactivate DB
+
+  ImportSvc -> ImportSvc : statut = REUSSI | PARTIEL | ECHEC\n(selon nb_lignes_importees/rejetees)
+
+  alt au moins une ligne importée avec succès
+    ImportSvc -> Pipeline : _declencher_pipeline()\nexecuter_pipeline_post_import_task\n.delay(import_batch.id, magasins_ids)
+    note right
+      Synchrone (appel direct) si
+      settings.PIPELINE_RUN_ASYNC = False
+      (ex. environnement de test).
+    end note
+
+    activate Pipeline
+    Pipeline -> Stock : recalculer_stock_theorique(magasin_ids, article_ids)
+    activate Stock
+    Stock -> DB : upsert StockTheorique
+    deactivate Stock
+
+    Pipeline -> KPI : calculer_kpis_du_jour(magasin_ids)
+    activate KPI
+    KPI -> DB : upsert KPISnapshot
+    deactivate KPI
+
+    Pipeline -> Scoring : calculer_scores(magasin_ids, article_ids)
+    activate Scoring
+    Scoring -> DB : upsert ScoreApprovisionnement
+    deactivate Scoring
+
+    Pipeline -> Alerts : generer_alertes(magasin_ids, article_ids)
+    activate Alerts
+    Alerts -> DB : upsert / résout Alerte\n(rupture, stock négatif, dormance,\nbesoin prévisionnel)
+    deactivate Alerts
+
+    Pipeline -> Alerts : generer_alerte_qualite_import(import_batch)
+    activate Alerts
+    Alerts -> DB : upsert Alerte QUALITE_IMPORT\n(si taux_rejet > seuil)
+    deactivate Alerts
+    deactivate Pipeline
+  else aucune ligne importée
+    note right: rien à recalculer (aucun magasin impacté)
+  end
+end
+
+deactivate ImportSvc
+API --> User : 201 Created\n{ImportBatch sérialisé : statut, compteurs}
+deactivate API
+@enduml

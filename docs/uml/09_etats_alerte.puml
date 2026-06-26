@@ -1,0 +1,46 @@
+@startuml 09_etats_alerte
+title Diagramme d'états-transitions — Cycle de vie d'une Alerte
+skinparam stateFontSize 12
+
+[*] --> NOUVELLE : détection automatique\n(_detecter_ou_mettre_a_jour)
+
+state NOUVELLE {
+  NOUVELLE : entry / titre, niveau, valeur_declenchante
+}
+
+NOUVELLE --> NOUVELLE : nouvelle détection du même\nproblème [mise à jour en place :\nniveau, titre, message, valeur]
+EN_COURS --> EN_COURS : nouvelle détection du même\nproblème [mise à jour en place]
+
+NOUVELLE --> EN_COURS : POST .../traiter/\n{statut: EN_COURS} [action utilisateur]
+NOUVELLE --> RESOLUE : POST .../traiter/\n{statut: RESOLUE} [utilisateur]\n/ resolue_le = now()
+NOUVELLE --> IGNOREE : POST .../traiter/\n{statut: IGNOREE} [utilisateur]
+
+EN_COURS --> RESOLUE : POST .../traiter/\n{statut: RESOLUE} [utilisateur]\n/ resolue_le = now()
+EN_COURS --> IGNOREE : POST .../traiter/\n{statut: IGNOREE} [utilisateur]
+
+NOUVELLE --> RESOLUE : condition disparue au prochain\npipeline [automatique :\n_resoudre_alertes_disparues]\n/ resolue_le = now()
+EN_COURS --> RESOLUE : condition disparue au prochain\npipeline [automatique]\n/ resolue_le = now()
+
+RESOLUE --> [*]
+IGNOREE --> [*]
+
+note right of RESOLUE
+  Une alerte RESOLUE n'est jamais réutilisée :
+  si le même problème (même identité
+  type/magasin/article) réapparaît plus tard,
+  une NOUVELLE ligne Alerte est créée (cf. test
+  test_ne_reutilise_pas_une_alerte_deja_resolue
+  _pour_la_meme_identite). RESOLUE/IGNOREE ne
+  sont donc pas équivalents à une suppression :
+  l'historique des alertes passées est conservé.
+end note
+
+note left of NOUVELLE
+  La résolution automatique ne porte que sur le
+  périmètre (magasins/articles) réellement
+  réévalué par l'exécution courante du pipeline :
+  une alerte hors périmètre n'est jamais résolue
+  par erreur simplement parce qu'elle n'a pas été
+  réévaluée (cf. TestGenererAlertesPerimetre).
+end note
+@enduml
